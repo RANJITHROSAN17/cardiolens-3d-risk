@@ -291,6 +291,57 @@ def calibration_summary(
     }
 
 
+def subgroup_summary(
+    frame: pd.DataFrame,
+    y_true: np.ndarray,
+    probability: np.ndarray,
+    minimum_n: int = 30,
+) -> dict[str, Any]:
+    """Describe held-out performance by source Sex and predefined age bands.
+
+    Grouping variables are used only for reporting, never added to model inputs
+    by this helper. ``n`` is the number of unique rows represented in the input.
+    Metrics are withheld when a stratum contains only one outcome class.
+    """
+    labels = np.asarray(y_true)
+    scores = np.asarray(probability, dtype=float)
+    if labels.ndim != 1 or scores.ndim != 1 or len(labels) != len(scores) or len(labels) != len(frame) or len(labels) == 0:
+        raise ValueError("Subgroup data, labels, and scores must have matching non-empty rows")
+    if not np.isin(labels, [0, 1]).all():
+        raise ValueError("Subgroup labels must be binary 0/1 values")
+    if not np.isfinite(scores).all() or np.any((scores < 0) | (scores > 1)):
+        raise ValueError("Subgroup scores must be finite probabilities in [0, 1]")
+    if isinstance(minimum_n, (bool, np.bool_)) or not isinstance(minimum_n, (int, np.integer)) or minimum_n < 1:
+        raise ValueError("minimum_n must be a positive integer")
+
+    indexed = {norm(column): column for column in frame.columns}
+    groups: dict[str, pd.Series] = {}
+    if "sex" in indexed:
+        groups["sex"] = frame[indexed["sex"]].astype("string").str.strip().str.lower().replace({"fmale": "female", "f": "female", "m": "male"}).fillna("unknown")
+    if "age" in indexed:
+        age = pd.to_numeric(frame[indexed["age"]], errors="coerce")
+        groups["age_band"] = pd.Series(np.select([age < 50, (age >= 50) & (age <= 65), age > 65], ["<50", "50-65", ">65"], default="unknown"), index=frame.index)
+
+    output: dict[str, Any] = {"minimum_n": int(minimum_n), "note": "Descriptive internal-CV subgroup diagnostics; not a fairness or clinical validation claim."}
+    for dimension, values in groups.items():
+        strata = []
+        for label in sorted(values.unique().tolist()):
+            mask = values.to_numpy() == label
+            subgroup_y, subgroup_score = labels[mask], scores[mask]
+            count = int(mask.sum())
+            metrics = _safe_metrics(subgroup_y, subgroup_score) if len(np.unique(subgroup_y)) == 2 else None
+            if metrics is not None:
+                metrics = {key: (value if np.isfinite(value) else None) for key, value in metrics.items()}
+            strata.append({
+                "group": str(label), "n": count,
+                "positive": int(subgroup_y.sum()), "negative": int(count - subgroup_y.sum()),
+                "underpowered": count < minimum_n,
+                "metrics": metrics,
+            })
+        output[dimension] = strata
+    return output
+
+
 def repeated_cv(x: pd.DataFrame, y: np.ndarray) -> dict[str, Any]:
     counts = np.bincount(y.astype(int), minlength=2)
     minority = int(counts.min())
@@ -302,6 +353,8 @@ def repeated_cv(x: pd.DataFrame, y: np.ndarray) -> dict[str, Any]:
     rows = []
     held_out_labels = []
     held_out_probabilities = []
+    probability_totals = np.zeros(len(y), dtype=float)
+    prediction_counts = np.zeros(len(y), dtype=int)
     for train_index, test_index in splitter.split(x, y):
         model = clone(template)
         model.fit(x.iloc[train_index], y[train_index])
@@ -309,6 +362,8 @@ def repeated_cv(x: pd.DataFrame, y: np.ndarray) -> dict[str, Any]:
         rows.append(_safe_metrics(y[test_index], probability))
         held_out_labels.append(y[test_index].astype(int))
         held_out_probabilities.append(probability)
+        probability_totals[test_index] += probability
+        prediction_counts[test_index] += 1
     summary = {}
     for key in rows[0]:
         values = np.array([row[key] for row in rows], dtype=float)
@@ -333,6 +388,7 @@ def repeated_cv(x: pd.DataFrame, y: np.ndarray) -> dict[str, Any]:
         "fold_metrics": rows,
         "summary": summary,
         "calibration": calibration,
+        "subgroups": subgroup_summary(x, y, probability_totals / prediction_counts),
         "class_counts": {"negative": int(counts[0]), "positive": int(counts[1])},
         "threshold": 0.5,
         "note": "Repeated internal CV of a fixed baseline; not external validation and not a clinical benchmark.",
