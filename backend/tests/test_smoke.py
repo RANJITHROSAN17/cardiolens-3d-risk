@@ -6,7 +6,7 @@ import pytest
 
 import app.main as main
 from app.main import BUNDLE, _bundle_predict, _checked_demo_features, _demo_predict
-from ml.train import calibration_summary, find_targets, parse_binary_label, repeated_cv, select_features
+from ml.train import calibration_summary, find_targets, parse_binary_label, repeated_cv, select_features, subgroup_summary
 
 
 DEMO = {
@@ -101,6 +101,48 @@ def test_calibration_summary_reports_bounded_monotone_quantile_bins():
     assert all(0.0 <= row["observed_fraction"] <= 1.0 for row in bins)
     assert calibration["slope"] == pytest.approx(1.0, abs=1e-6)
     assert calibration["intercept"] == pytest.approx(0.0, abs=1e-6)
+
+
+def test_subgroup_summary_flags_small_sex_and_age_strata_and_reports_metrics():
+    import numpy as np
+
+    frame = pd.DataFrame({
+        "Sex": ["Male"] * 29 + ["Female"] * 31,
+        "Age": [49] * 10 + [55] * 20 + [70] * 30,
+        "CAD": [0] * 30 + [1] * 30,
+        "Cath": ["Normal"] * 30 + ["CAD"] * 30,
+    })
+    labels = np.array([0] * 30 + [1] * 30)
+    scores = np.where(labels, 0.8, 0.2)
+    result = subgroup_summary(frame, labels, scores)
+
+    sex = {row["group"]: row for row in result["sex"]}
+    age = {row["group"]: row for row in result["age_band"]}
+    assert result["minimum_n"] == 30
+    assert sex["male"]["n"] == 29 and sex["male"]["underpowered"]
+    assert sex["female"]["n"] == 31 and not sex["female"]["underpowered"]
+    assert sex["female"]["metrics"]["roc_auc"] == pytest.approx(1.0)
+    assert age["<50"]["n"] == 10 and age["<50"]["underpowered"]
+    assert age["50-65"]["n"] == 20 and age["50-65"]["underpowered"]
+    assert age[">65"]["n"] == 30 and not age[">65"]["underpowered"]
+    assert set(result) == {"minimum_n", "note", "sex", "age_band"}
+
+
+def test_subgroup_summary_does_not_treat_outcomes_as_grouping_features():
+    import numpy as np
+
+    frame = pd.DataFrame({"CAD": [0, 1, 0, 1], "Cath": ["Normal", "CAD", "Normal", "CAD"]})
+    result = subgroup_summary(frame, np.array([0, 1, 0, 1]), np.array([0.2, 0.8, 0.3, 0.7]))
+    assert set(result) == {"minimum_n", "note"}
+
+
+def test_subgroup_summary_withholds_auc_when_a_group_has_one_class():
+    import numpy as np
+
+    frame = pd.DataFrame({"Sex": ["Female"] * 5})
+    result = subgroup_summary(frame, np.zeros(5, dtype=int), np.full(5, 0.2))
+    assert result["sex"][0]["underpowered"] is True
+    assert result["sex"][0]["metrics"] is None
 
 
 def test_calibration_summary_rejects_non_probability_scores():
