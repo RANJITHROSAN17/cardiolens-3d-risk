@@ -317,6 +317,11 @@ button:focus-visible, input:focus-visible, select:focus-visible, summary:focus-v
 .palette-control { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-bottom: 10px; color: #274650; font-size: 12px; }
 .palette-control select { max-width: 100%; padding: 7px; border: 1px solid #647b85; border-radius: 6px; background: #fff; color: #18343e; }
 .heart-webgl { position: absolute; inset: 0; }
+.sr-only { position: absolute !important; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
+.camera-presets { position: absolute; z-index: 2; top: 10px; right: 10px; display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 5px; }
+.camera-presets button { min-height: 32px; padding: 5px 9px; border: 1px solid #71858d; border-radius: 7px; color: #18343e; background: rgba(255,255,255,.94); font-size: 10px; font-weight: 700; }
+.camera-presets button[aria-pressed="true"] { border-color: #116f70; color: #fff; background: #197e7d; }
+.camera-presets button:focus-visible { outline: 3px solid #3158b4; outline-offset: 2px; }
 .heart-fallback { position: absolute; inset: 38px 15px 110px; cursor: default; text-align: center; color: #18343e; }
 .heart-fallback p { margin: 0; font-size: 12px; }
 .heart-fallback svg { width: 100%; height: calc(100% - 24px); }
