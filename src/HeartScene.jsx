@@ -43,6 +43,15 @@ export default function HeartScene({ results, activeVessel, onVesselSelect, onMo
   const hostRef = useRef(null);
   const meshRef = useRef({});
   const onSelectRef = useRef(onVesselSelect);
+  const cameraApiRef = useRef(null);
+  const reducedMotionRef = useRef(false);
+  const [viewPreset, setViewPreset] = useState('anterior');
+  const vesselNames = { lad: 'Left anterior descending artery', lcx: 'Left circumflex artery', rca: 'Right coronary artery' };
+  const viewPositions = {
+    anterior: [0, 0.08, 5.25],
+    lao: [-2.25, 0.45, 4.75],
+    rao: [2.25, 0.45, 4.75],
+  };
 
   useEffect(() => { onSelectRef.current = onVesselSelect; }, [onVesselSelect]);
   useEffect(() => { onModeChange?.(webglFailed ? 'fallback' : 'webgl'); }, [webglFailed, onModeChange]);
@@ -53,7 +62,9 @@ export default function HeartScene({ results, activeVessel, onVesselSelect, onMo
 
     const scene = new THREE.Scene();
     const camera = new THREE.PerspectiveCamera(32, 1, 0.1, 40);
-    camera.position.set(0, 0.08, 5.25);
+    camera.position.set(...viewPositions[viewPreset]);
+    const motionQuery = window.matchMedia('(prefers-reduced-motion: reduce)');
+    reducedMotionRef.current = motionQuery.matches;
 
     const renderer = tryCreateRenderer(() => new THREE.WebGLRenderer({ antialias: true, alpha: true, powerPreference: 'low-power' }));
     if (!renderer) { setWebglFailed(true); return undefined; }
@@ -150,8 +161,9 @@ export default function HeartScene({ results, activeVessel, onVesselSelect, onMo
     }
 
     const controls = new OrbitControls(camera, renderer.domElement);
-    controls.enableDamping = true;
+    controls.enableDamping = !motionQuery.matches;
     controls.dampingFactor = 0.07;
+    cameraApiRef.current = { camera, controls };
     controls.enablePan = false;
     controls.minDistance = 3.5;
     controls.maxDistance = 7.2;
@@ -211,6 +223,7 @@ export default function HeartScene({ results, activeVessel, onVesselSelect, onMo
       cancelAnimationFrame(animationFrame);
       observer.disconnect();
       controls.dispose();
+      cameraApiRef.current = null;
       renderer.domElement.removeEventListener('webglcontextlost', contextLost);
       renderer.domElement.removeEventListener('pointerleave', pointerLeave);
       renderer.domElement.removeEventListener('pointerdown', pointerDown);
@@ -230,6 +243,42 @@ export default function HeartScene({ results, activeVessel, onVesselSelect, onMo
   }, [webglFailed]);
 
   useEffect(() => {
+    const api = cameraApiRef.current;
+    if (!api) return;
+    api.camera.position.set(...viewPositions[viewPreset]);
+    api.controls.target.set(0, 0.04, 0);
+    api.controls.update();
+  }, [viewPreset, webglFailed]);
+
+  useEffect(() => {
+    const query = window.matchMedia('(prefers-reduced-motion: reduce)');
+    const updateMotion = () => {
+      reducedMotionRef.current = query.matches;
+      if (cameraApiRef.current) cameraApiRef.current.controls.enableDamping = !query.matches;
+    };
+    query.addEventListener?.('change', updateMotion);
+    return () => query.removeEventListener?.('change', updateMotion);
+  }, []);
+
+  useEffect(() => {
+    const ids = ['lad', 'lcx', 'rca'];
+    const onKeyDown = (event) => {
+      if (event.altKey || event.ctrlKey || event.metaKey || /INPUT|SELECT|TEXTAREA/.test(event.target?.tagName)) return;
+      const key = event.key.toLowerCase();
+      const presetKeys = { '1': 'anterior', '2': 'lao', '3': 'rao', '0': 'anterior' };
+      if (presetKeys[key]) { setViewPreset(presetKeys[key]); event.preventDefault(); return; }
+      if (key === 'arrowleft' || key === 'arrowright') {
+        const direction = key === 'arrowright' ? 1 : -1;
+        const index = ids.indexOf(activeVessel);
+        onVesselSelect?.(ids[(index + direction + ids.length) % ids.length]);
+        event.preventDefault();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [activeVessel, onVesselSelect]);
+
+  useEffect(() => {
     const { vesselMeshes = {}, branchMeshes = {} } = meshRef.current;
     for (const { id, score } of vesselCards(results)) {
       const color = new THREE.Color(scoreColor(score, palette));
@@ -245,6 +294,12 @@ export default function HeartScene({ results, activeVessel, onVesselSelect, onMo
   }, [results, activeVessel, palette, webglFailed]);
 
   return <div className="heart-scene" data-view={webglFailed ? 'fallback' : 'webgl'}>
+    <div className="camera-presets" role="group" aria-label="Camera view presets">
+      {[['anterior', 'Anterior', '1'], ['lao', 'LAO', '2'], ['rao', 'RAO', '3']].map(([id, label, shortcut]) =>
+        <button type="button" key={id} aria-pressed={viewPreset === id} onClick={() => setViewPreset(id)} title={`${label} view (${shortcut})`}>{label}</button>)}
+      <button type="button" onClick={() => setViewPreset('anterior')} title="Reset camera view (0)">Reset</button>
+    </div>
+    <p className="sr-only" aria-live="polite" aria-atomic="true">{vesselNames[activeVessel]} selected. {viewPreset.toUpperCase()} view. {webglFailed ? '2D fallback mode.' : 'Interactive 3D mode.'} Research scores are uncalibrated and not clinical risk estimates.</p>
     {!webglFailed && <div className="heart-webgl" ref={hostRef} />}
     {webglFailed && <div className="heart-fallback">
       <p role="status">3D unavailable — showing a selectable 2D schematic.</p>
